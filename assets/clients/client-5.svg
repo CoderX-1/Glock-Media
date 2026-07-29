@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 44" width="180" height="44">
+  <circle cx="16" cy="22" r="10" fill="#E8E8E8" opacity="0.85"/>
+  <circle cx="26" cy="22" r="10" fill="none" stroke="#E8E8E8" stroke-width="2"/>
+  <text x="44" y="29" font-family="'Segoe UI', Arial, sans-serif" font-weight="300" font-size="21" fill="#E8E8E8">Lumen Co.</text>
+</svg>
