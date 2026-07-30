@@ -2,16 +2,27 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
+import os from 'os';
 import multer from 'multer';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-const port = 3000;
+const port = Number(process.env.PORT) || 3000;
+const staticRoot = process.cwd();
+const repoVideosDir = path.join(staticRoot, 'videos');
+const firebaseApiKey =
+  process.env.FIREBASE_WEB_API_KEY || 'AIzaSyAt0yOgEi6FWAnu1oidChgKvMpJEuAaYiU';
+const adminEmail = (
+  process.env.ADMIN_EMAIL || 'glockmedia216@gmail.com'
+).toLowerCase();
 
-// Set up storage engine for local videos
-const writableVideosDir = '/tmp/videos';
+// Use a portable temporary folder by default. On a persistent Node host, set
+// UPLOAD_DIR to a durable location such as ./uploads/videos.
+const writableVideosDir = process.env.UPLOAD_DIR
+  ? path.resolve(process.env.UPLOAD_DIR)
+  : path.join(os.tmpdir(), 'glock-media-videos');
 if (!fs.existsSync(writableVideosDir)) {
   fs.mkdirSync(writableVideosDir, { recursive: true });
 }
@@ -27,10 +38,52 @@ const storage = multer.diskStorage({
   }
 });
 
-const upload = multer({ storage });
+const upload = multer({
+  storage,
+  limits: { fileSize: 100 * 1024 * 1024 }
+});
 
 // JSON middleware
 app.use(express.json());
+
+async function requireAdmin(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+) {
+  const authorization = req.get('authorization') || '';
+  const token = authorization.startsWith('Bearer ')
+    ? authorization.slice(7)
+    : '';
+
+  if (!token) {
+    return res.status(401).json({ error: 'Authentication required' });
+  }
+
+  try {
+    const response = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseApiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ idToken: token })
+      }
+    );
+    const data = (await response.json()) as {
+      users?: Array<{ email?: string; emailVerified?: boolean }>;
+    };
+    const user = data.users?.[0];
+
+    if (!response.ok || user?.email?.toLowerCase() !== adminEmail) {
+      return res.status(403).json({ error: 'Admin access required' });
+    }
+
+    next();
+  } catch (error) {
+    console.error('Unable to verify Firebase session:', error);
+    return res.status(503).json({ error: 'Authentication service unavailable' });
+  }
+}
 
 // Keep track of deleted repository videos in this runtime session to filter them out instantly
 const hiddenRepositoryVideoNames = new Set<string>();
@@ -40,7 +93,6 @@ function getCombinedVideos() {
   const listMap = new Map();
 
   // 1. Read files from the repository directory (Read-only on Cloud Run)
-  const repoVideosDir = path.join(__dirname,  'videos');
   if (fs.existsSync(repoVideosDir)) {
     try {
       const files = fs.readdirSync(repoVideosDir);
@@ -98,7 +150,7 @@ function getCombinedVideos() {
 }
 
 // API: List local videos dynamically from directory
-app.get('/api/local-videos', (req, res) => {
+app.get('/api/local-videos', requireAdmin, (req, res) => {
   try {
     const videos = getCombinedVideos();
     res.json(videos);
@@ -109,7 +161,7 @@ app.get('/api/local-videos', (req, res) => {
 });
 
 // API: Upload video file to local directory
-app.post('/api/local-videos', upload.single('video'), (req, res) => {
+app.post('/api/local-videos', requireAdmin, upload.single('video'), (req, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({ error: "No video file provided" });
@@ -134,7 +186,7 @@ app.post('/api/local-videos', upload.single('video'), (req, res) => {
 });
 
 // API: Delete local video file from directory
-app.delete('/api/local-videos/:name', (req, res) => {
+app.delete('/api/local-videos/:name', requireAdmin, (req, res) => {
   try {
     const fileName = req.params.name;
     // Prevent directory traversal attacks
@@ -155,7 +207,6 @@ app.delete('/api/local-videos/:name', (req, res) => {
     }
 
     // 2. Try deleting from the repository directory
-    const repoVideosDir = path.join(__dirname,  'videos');
     const repoPath = path.join(repoVideosDir, safeName);
     if (fs.existsSync(repoPath)) {
       isReadOnlyRepoFile = true;
@@ -190,20 +241,55 @@ app.delete('/api/local-videos/:name', (req, res) => {
 
 // Serve static videos from writable temp folder first, then repository folder
 app.use('/videos', express.static(writableVideosDir));
-app.use('/videos', express.static(path.join(__dirname,  'videos')));
+app.use('/videos', express.static(repoVideosDir));
 
-// Serve static files from 'GM Website'
-app.use(express.static(path.join(__dirname, 'GM Website')));
+// Keep older page references such as "l1.mp4" and "reel-1.mp4" working.
+app.use(express.static(repoVideosDir));
+app.use(express.static(path.join(staticRoot, 'assets', 'clips')));
+
+const privatePaths = new Set([
+  '/server.ts',
+  '/package.json',
+  '/package-lock.json',
+  '/tsconfig.json',
+  '/vercel.json',
+  '/bun.lock',
+  '/README.md',
+  '/NOTES.txt',
+  '/firebase-blueprint.json',
+  '/firebase-applet-config.json'
+]);
+
+app.use((req, res, next) => {
+  if (
+    privatePaths.has(req.path) ||
+    req.path.startsWith('/api/') ||
+    req.path.startsWith('/dist/') ||
+    req.path.startsWith('/scripts/')
+  ) {
+    return res.status(404).send('Not found');
+  }
+  next();
+});
+
+// The project root is the website directory.
+app.use(express.static(staticRoot));
 
 // Fallback to index.html for general paths without extensions
 app.get('*', (req, res, next) => {
   if (path.extname(req.path)) {
     next();
   } else {
-    res.sendFile(path.join(__dirname,  'index.html'));
+    res.sendFile(path.join(staticRoot, 'index.html'));
   }
 });
 
-app.listen(port, () => {
-  console.log(`Server is running at http://localhost:${port}`);
-});
+// Vercel imports the Express app as a serverless handler. Traditional Node
+// hosts (including Hostinger) start the listener normally.
+if (!process.env.VERCEL) {
+  app.listen(port, () => {
+    console.log(`Server is running at http://localhost:${port}`);
+  });
+}
+
+export default app;

@@ -4,9 +4,12 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "esModuleInterop": true,
+    "outDir": "dist",
+    "rootDir": ".",
     "strict": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["server.ts"]
+  "include": ["server.ts", "api/**/*.ts"],
+  "exclude": ["node_modules", "dist"]
 }
